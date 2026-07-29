@@ -8,9 +8,13 @@ from copy import deepcopy
 from typing import Any
 
 from target_planningcenter.client import PlanningCenterRecordSink
+from target_planningcenter.labels import label_slug
 from target_planningcenter.people import ResolvedPerson, donor_label
 
 DONOR_KEY = "donor"
+RECURRING_KEY = "recurring"
+DEFAULT_RECURRING_LABEL = "recurring"
+TRUTHY = {"true", "t", "yes", "y", "1"}
 
 
 def parse_donor(value: object) -> dict[str, Any] | None:
@@ -37,6 +41,22 @@ def donor_from_person(payload: dict) -> dict[str, Any]:
         "last_name": attributes.get("last_name"),
         "attributes": attributes,
     }
+
+
+def is_recurring(value: object) -> bool:
+    """Read the recurring flag, which some ETL output formats deliver as a string."""
+    if isinstance(value, str):
+        return value.strip().lower() in TRUTHY
+    return bool(value)
+
+
+def add_relationship(
+    data: dict,
+    name: str,
+    value: dict[str, Any] | list[dict[str, Any]],
+) -> None:
+    """Add one JSON:API relationship, keeping the ones the ETL already set."""
+    data["relationships"] = {**(data.get("relationships") or {}), name: {"data": value}}
 
 
 def has_person(data: dict) -> bool:
@@ -79,13 +99,22 @@ class PaymentsSink(PlanningCenterRecordSink):
     endpoint = "/giving/v2/donations"
 
     def preprocess_record(self, record: dict, _context: dict) -> dict:
-        """Attach the donor's person relationship, which Giving needs to credit the donation."""
+        """Add the relationships Giving needs: the donor, and a label for recurring gifts."""
         payload = deepcopy(record)
         donor = parse_donor(payload.pop(DONOR_KEY, None))
+        recurring = is_recurring(payload.pop(RECURRING_KEY, False))
         data = payload.get("data")
-        if not isinstance(data, dict) or has_person(data):
+        if not isinstance(data, dict):
             return payload
 
+        if not has_person(data):
+            self.attach_person(data, donor)
+        if recurring:
+            self.attach_recurring_label(data)
+        return payload
+
+    def attach_person(self, data: dict, donor: dict[str, Any] | None) -> None:
+        """Credit the donor, without whom Giving files the donation under "Anonymous Donor"."""
         resolved = self.resolve_donor(donor)
         if not resolved.person_id:
             self.logger.warning(
@@ -93,13 +122,25 @@ class PaymentsSink(PlanningCenterRecordSink):
                 "Anonymous Donor",
                 donor_label(donor),
             )
-            return payload
+            return
+        add_relationship(data, "person", {"type": "Person", "id": resolved.person_id})
 
-        data["relationships"] = {
-            **(data.get("relationships") or {}),
-            "person": {"data": {"type": "Person", "id": resolved.person_id}},
-        }
-        return payload
+    def attach_recurring_label(self, data: dict) -> None:
+        """Mark a scheduled Pushpay gift, since Giving's recurring donations are read-only.
+
+        Planning Center cannot create a RecurringDonation through the API, so a label is the
+        only supported way to tell these donations apart from one-off gifts.
+        """
+        slug = label_slug(self.config.get("recurring_label", DEFAULT_RECURRING_LABEL))
+        label_id = self.label_resolver.resolve(slug) if slug else None
+        if not label_id:
+            self.logger.warning(
+                "No Planning Center giving label %s, so this recurring donation is imported "
+                "like a one-off gift",
+                slug,
+            )
+            return
+        add_relationship(data, "labels", [{"type": "Label", "id": label_id}])
 
     def resolve_donor(self, donor: dict[str, Any] | None) -> ResolvedPerson:
         """Match the donor, adding them to Planning Center People when configured to."""

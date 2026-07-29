@@ -52,7 +52,17 @@ class TargetPlanningCenter(TargetHotglue):
             default=True,
             description=(
                 "Match donors with no email address to an existing person by exact first "
-                "and last name"
+                "and last name. When several people share a name, the oldest is credited."
+            ),
+        ),
+        th.Property(
+            "recurring_label",
+            th.StringType(),
+            default="recurring",
+            description=(
+                "Giving label applied to donations collected on a recurring schedule. "
+                "Planning Center's recurring donations are read-only, so a label is the only "
+                "supported way to mark them. The label is created if it does not exist."
             ),
         ),
     ).to_dict()

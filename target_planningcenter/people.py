@@ -11,7 +11,7 @@ PEOPLE_ENDPOINT = "/people/v2/people"
 EMAILS_ENDPOINT = "/people/v2/emails"
 
 EMAIL_MATCH_LIMIT = 25
-NAME_MATCH_LIMIT = 2
+NAME_MATCH_LIMIT = 25
 
 
 class ResolvedPerson(NamedTuple):
@@ -19,16 +19,6 @@ class ResolvedPerson(NamedTuple):
 
     person_id: str | None
     created: bool = False
-
-
-class PersonMatch(NamedTuple):
-    """A Planning Center person search result.
-
-    ``ambiguous`` means several people matched, so the donor must not be created again.
-    """
-
-    person_id: str | None
-    ambiguous: bool = False
 
 
 def clean(value: object) -> str | None:
@@ -133,11 +123,11 @@ class PersonResolver:
             self._remember(keys, person_id)
             return ResolvedPerson(person_id)
 
-        match = self._search(donor)
-        if match.person_id:
-            self._remember(keys, match.person_id)
-            return ResolvedPerson(match.person_id)
-        if match.ambiguous or not create:
+        person_id = self._search(donor)
+        if person_id:
+            self._remember(keys, person_id)
+            return ResolvedPerson(person_id)
+        if not create:
             return ResolvedPerson(None)
 
         person_id = self._create(donor)
@@ -156,17 +146,17 @@ class PersonResolver:
     def _remember(self, keys: list[str], person_id: str) -> None:
         self._cache.update(dict.fromkeys(keys, person_id))
 
-    def _search(self, donor: dict[str, Any]) -> PersonMatch:
+    def _search(self, donor: dict[str, Any]) -> str | None:
         email = clean_email(donor.get("email"))
         if email:
-            match = self._search_by_email(email, donor)
-            if match.person_id or match.ambiguous:
-                return match
+            person_id = self._search_by_email(email, donor)
+            if person_id:
+                return person_id
         if self._sink.config.get("match_people_by_name", True):
             return self._search_by_name(donor)
-        return PersonMatch(None)
+        return None
 
-    def _search_by_email(self, email: str, donor: dict[str, Any]) -> PersonMatch:
+    def _search_by_email(self, email: str, donor: dict[str, Any]) -> str | None:
         response = self._sink.request_api(
             "GET",
             EMAILS_ENDPOINT,
@@ -178,17 +168,15 @@ class PersonResolver:
         )
         body = response.json()
         person_ids = list(dict.fromkeys(email_person_ids(body)))
-        if not person_ids:
-            return PersonMatch(None)
-        if len(person_ids) == 1:
-            return PersonMatch(person_ids[0])
+        if len(person_ids) <= 1:
+            return next(iter(person_ids), None)
 
         # Households often share one email address, so fall back to the matching name.
         names = included_person_names(body)
         wanted_name = full_name(donor)
         for person_id in person_ids:
             if wanted_name and names.get(person_id) == wanted_name:
-                return PersonMatch(person_id)
+                return person_id
         self._sink.logger.warning(
             "Planning Center email %s belongs to people %s and none match %s; using person %s",
             email,
@@ -196,13 +184,13 @@ class PersonResolver:
             donor_label(donor),
             person_ids[0],
         )
-        return PersonMatch(person_ids[0])
+        return person_ids[0]
 
-    def _search_by_name(self, donor: dict[str, Any]) -> PersonMatch:
+    def _search_by_name(self, donor: dict[str, Any]) -> str | None:
         first_name = clean(donor.get("first_name"))
         last_name = clean(donor.get("last_name"))
         if not first_name or not last_name:
-            return PersonMatch(None)
+            return None
 
         response = self._sink.request_api(
             "GET",
@@ -210,21 +198,26 @@ class PersonResolver:
             params={
                 "where[first_name]": first_name,
                 "where[last_name]": last_name,
+                # Oldest first, so a name shared by several people always resolves the same way
+                # and repeat runs keep crediting the donations to one person.
+                "order": "created_at",
                 "per_page": NAME_MATCH_LIMIT,
             },
         )
         records = response.json().get("data") or []
-        if len(records) == 1:
-            return PersonMatch(clean(records[0].get("id")))
-        if len(records) > 1:
+        person_ids = [person_id for person_id in (clean(r.get("id")) for r in records) if person_id]
+        if not person_ids:
+            return None
+        if len(person_ids) > 1:
             self._sink.logger.warning(
-                "Several Planning Center people are named %s %s; add a "
-                "PLANNINGCENTER_PERSON_ID_MAP entry to pick one",
+                "Planning Center has %s people named %s %s; crediting the oldest (person %s). "
+                "Add a PLANNINGCENTER_PERSON_ID_MAP entry to pick a different one.",
+                len(person_ids),
                 first_name,
                 last_name,
+                person_ids[0],
             )
-            return PersonMatch(None, ambiguous=True)
-        return PersonMatch(None)
+        return person_ids[0]
 
     def _create(self, donor: dict[str, Any]) -> str | None:
         attributes = person_attributes(donor)

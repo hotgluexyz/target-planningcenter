@@ -7,6 +7,7 @@ from typing import Any
 
 from hotglue_singer_sdk.target_sdk.auth import BasicAuthenticator
 from hotglue_singer_sdk.target_sdk.client import HotglueBaseSink, HotglueSink
+from target_planningcenter.labels import LabelResolver
 from target_planningcenter.people import PersonResolver
 
 
@@ -40,6 +41,15 @@ class PlanningCenterSink(HotglueBaseSink):
         if resolver is None:
             resolver = PersonResolver(self)
             self._target._person_resolver = resolver  # noqa: SLF001
+        return resolver
+
+    @property
+    def label_resolver(self) -> LabelResolver:
+        """Return the resolver shared by every sink, so its label cache spans all streams."""
+        resolver = getattr(self._target, "_label_resolver", None)
+        if resolver is None:
+            resolver = LabelResolver(self)
+            self._target._label_resolver = resolver  # noqa: SLF001
         return resolver
 
     @staticmethod
