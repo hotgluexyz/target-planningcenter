@@ -37,6 +37,24 @@ class TargetPlanningCenter(TargetHotglue):
             th.StringType(),
             description="Application identifier sent with Planning Center API requests",
         ),
+        th.Property(
+            "create_missing_people",
+            th.BooleanType(),
+            default=True,
+            description=(
+                "Add a Planning Center person when a Payments donor matches nobody. When "
+                "false, unmatched donations are recorded as anonymous."
+            ),
+        ),
+        th.Property(
+            "match_people_by_name",
+            th.BooleanType(),
+            default=True,
+            description=(
+                "Match donors with no email address to an existing person by exact first "
+                "and last name"
+            ),
+        ),
     ).to_dict()
 
 

@@ -7,6 +7,7 @@ from typing import Any
 
 from hotglue_singer_sdk.target_sdk.auth import BasicAuthenticator
 from hotglue_singer_sdk.target_sdk.client import HotglueBaseSink, HotglueSink
+from target_planningcenter.people import PersonResolver
 
 
 class PlanningCenterSink(HotglueBaseSink):
@@ -31,6 +32,33 @@ class PlanningCenterSink(HotglueBaseSink):
                 "target-planningcenter (https://github.com/hotgluexyz)",
             ),
         }
+
+    @property
+    def person_resolver(self) -> PersonResolver:
+        """Return the resolver shared by every sink, so its person cache spans all streams."""
+        resolver = getattr(self._target, "_person_resolver", None)
+        if resolver is None:
+            resolver = PersonResolver(self)
+            self._target._person_resolver = resolver  # noqa: SLF001
+        return resolver
+
+    @staticmethod
+    def resource_id(record: dict) -> str | None:
+        data = record.get("data")
+        if isinstance(data, dict) and data.get("id") is not None:
+            return str(data["id"])
+        if record.get("id") is not None:
+            return str(record["id"])
+        return None
+
+    @staticmethod
+    def response_resource_id(response_data: dict) -> str | None:
+        data = response_data.get("data")
+        if isinstance(data, dict) and data.get("id") is not None:
+            return str(data["id"])
+        if response_data.get("id") is not None:
+            return str(response_data["id"])
+        return None
 
 
 class PlanningCenterRecordSink(PlanningCenterSink, HotglueSink):
@@ -58,21 +86,3 @@ class PlanningCenterRecordSink(PlanningCenterSink, HotglueSink):
 
         response = self.request_api(method, endpoint, request_data=record)
         return record_id or self.response_resource_id(response.json()), True, state_updates
-
-    @staticmethod
-    def resource_id(record: dict) -> str | None:
-        data = record.get("data")
-        if isinstance(data, dict) and data.get("id") is not None:
-            return str(data["id"])
-        if record.get("id") is not None:
-            return str(record["id"])
-        return None
-
-    @staticmethod
-    def response_resource_id(response_data: dict) -> str | None:
-        data = response_data.get("data")
-        if isinstance(data, dict) and data.get("id") is not None:
-            return str(data["id"])
-        if response_data.get("id") is not None:
-            return str(response_data["id"])
-        return None
