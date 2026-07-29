@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
-target-planningcenter = 'target_planningcenter.target:TargetPlanningCenter.cli'
+target-planning-center = 'target_planningcenter.target:TargetPlanningCenter.cli'
 
 [dependency-groups]
 dev = [
